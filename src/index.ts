@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { LocalCore, shapes, type Core } from "./core.js";
 import { PLAYBOOK } from "./playbook.js";
@@ -342,4 +344,70 @@ server.registerTool(
   (args) => reply(patient("flow_presenter", core.presenter(args))),
 );
 
-await server.connect(new StdioServerTransport());
+const httpPort = process.env.MCP_HTTP_PORT ? Number(process.env.MCP_HTTP_PORT) : undefined;
+
+if (httpPort || process.env.MCP_TRANSPORT === "sse") {
+  const port = httpPort || 8000;
+  const transports = new Map<string, SSEServerTransport>();
+
+  const httpServer = createServer(async (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, x-flow-token");
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+
+    if (url.pathname === "/health" || url.pathname === "/api/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "ok", name: "flow-mcp", version: "0.2.0" }));
+      return;
+    }
+
+    if (url.pathname === "/sse" && req.method === "GET") {
+      const transport = new SSEServerTransport("/messages", res);
+      transports.set(transport.sessionId, transport);
+      req.on("close", () => {
+        transports.delete(transport.sessionId);
+      });
+      await server.connect(transport);
+      return;
+    }
+
+    if (url.pathname === "/messages" && req.method === "POST") {
+      const sessionId = url.searchParams.get("sessionId");
+      const transport = sessionId ? transports.get(sessionId) : transports.values().next().value;
+      if (!transport) {
+        res.writeHead(400, { "Content-Type": "text/plain" });
+        res.end("No active SSE session found");
+        return;
+      }
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", async () => {
+        try {
+          const parsed = JSON.parse(body);
+          await transport.handlePostMessage(req, res, parsed);
+        } catch {
+          res.writeHead(400, { "Content-Type": "text/plain" });
+          res.end("Invalid JSON");
+        }
+      });
+      return;
+    }
+
+    res.writeHead(404, { "Content-Type": "text/plain" });
+    res.end("Not Found");
+  });
+
+  httpServer.listen(port, "0.0.0.0", () => {
+    console.log(`flow-mcp native SSE server running on port ${port}`);
+  });
+} else {
+  await server.connect(new StdioServerTransport());
+}

@@ -17,8 +17,9 @@ export const inEnglish = (url: string): string => {
 const FLOW_HOSTS = /^https:\/\/(flow\.google\.com|labs\.google\/fx)/;
 export const HOME_DIR = process.env.FLOW_MCP_HOME ?? join(homedir(), ".flow-mcp");
 export const PROFILE_DIR = join(HOME_DIR, "chrome-profile");
+export const CDP_HOST = process.env.FLOW_MCP_CDP_HOST ?? "127.0.0.1";
 export const CDP_PORT = Number(process.env.FLOW_MCP_CDP_PORT ?? 9333);
-const CDP_URL = `http://127.0.0.1:${CDP_PORT}`;
+const CDP_URL = process.env.FLOW_MCP_CDP_URL ?? `http://${CDP_HOST}:${CDP_PORT}`;
 
 const CHROME_PATHS = [
   process.env.FLOW_MCP_CHROME,
