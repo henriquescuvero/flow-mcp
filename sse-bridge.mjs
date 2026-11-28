@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { resolve, extname } from 'node:path';
+import { resolve, extname, basename } from 'node:path';
 
 const port = Number(process.env.MCP_HTTP_PORT || 8000);
 
@@ -143,9 +143,12 @@ const server = createServer((req, res) => {
     return;
   }
 
-  // Authenticated file download: GET /files/<project>/<name>, header "Authorization: Bearer <FLOW_FILES_TOKEN>".
-  // Disabled (404) unless FLOW_FILES_TOKEN is set. The token is never logged.
-  if (pathname.startsWith('/files/') && req.method === 'GET') {
+  // Authenticated file access, header "Authorization: Bearer <FLOW_FILES_TOKEN>". Disabled (404) unless the token is set.
+  // The token is never logged.
+  //   GET /files-list                       -> every file under both roots, with size and mtime
+  //   GET /files/out/<relative path>        -> file under /root/flow-mcp-out (final outputs)
+  //   GET /files/downloads/<relative path>  -> file under /config/flow-mcp/downloads (raw Chrome downloads)
+  if ((pathname === '/files-list' || pathname.startsWith('/files/')) && req.method === 'GET') {
     const token = process.env.FLOW_FILES_TOKEN || '';
     const given = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
     const ok = token.length >= 24 && given.length === token.length &&
@@ -155,16 +158,35 @@ const server = createServer((req, res) => {
       res.end(token ? 'Unauthorized' : 'Not Found');
       return;
     }
-    const parts = pathname.slice('/files/'.length).split('/').map((p) => decodeURIComponent(p));
-    const root = resolve('/root/flow-mcp-out');
-    const file = resolve(root, ...parts);
-    if (parts.length !== 2 || parts.some((p) => !p || p.startsWith('.') || p.includes('/')) || !file.startsWith(root + '/') || !existsSync(file) || !statSync(file).isFile()) {
+    const roots = { out: resolve('/root/flow-mcp-out'), downloads: resolve('/config/flow-mcp/downloads') };
+    const walk = (dir, base) => {
+      if (!existsSync(dir)) return [];
+      return readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
+        const full = resolve(dir, d.name);
+        const rel = base ? `${base}/${d.name}` : d.name;
+        if (d.isDirectory()) return walk(full, rel);
+        if (!d.isFile()) return [];
+        const st = statSync(full);
+        return [{ path: rel, bytes: st.size, modified: st.mtime.toISOString() }];
+      });
+    };
+    if (pathname === '/files-list') {
+      const listing = Object.fromEntries(Object.entries(roots).map(([k, dir]) => [k, walk(dir, '')]));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(listing, null, 2));
+      return;
+    }
+    const [, , rootName, ...parts] = pathname.split('/');
+    const root = roots[rootName];
+    const file = root && parts.length ? resolve(root, ...parts.map((p) => decodeURIComponent(p))) : '';
+    if (!root || !file.startsWith(root + '/') || !existsSync(file) || !statSync(file).isFile()) {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('Not Found');
       return;
     }
     const size = statSync(file).size;
-    res.writeHead(200, { 'Content-Type': extname(file) === '.mp4' ? 'video/mp4' : 'application/octet-stream', 'Content-Length': size, 'Content-Disposition': `attachment; filename="${parts[1]}"` });
+    const name = basename(file);
+    res.writeHead(200, { 'Content-Type': extname(file).toLowerCase() === '.mp4' ? 'video/mp4' : 'application/octet-stream', 'Content-Length': size, 'Content-Disposition': `attachment; filename="${name}"` });
     createReadStream(file).pipe(res);
     return;
   }

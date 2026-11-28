@@ -13,6 +13,8 @@ function safeMoveSync(src: string, dest: string): void {
       throw err;
     }
   }
+  // Every saved file is logged with its final path and size, so it can be found without guessing.
+  console.error(`[download] saved ${dest} (${statSync(dest).size} bytes), from ${src}`);
 }
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
