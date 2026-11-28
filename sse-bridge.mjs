@@ -1,4 +1,5 @@
-import './setup-chrome.mjs'; import { dumpLogs } from './debug-config.mjs';
+import './setup-chrome.mjs';
+import { dumpLogs } from './debug-config.mjs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -111,7 +112,8 @@ function startChild() {
   });
 }
 
-dumpLogs(log); startChild();
+dumpLogs(log);
+startChild();
 setInterval(checkCdp, 10000);
 checkCdp();
 
@@ -200,48 +202,51 @@ const server = createServer((req, res) => {
         return;
       }
 
+      let json = null;
+      try {
+        json = JSON.parse(trimmed);
+      } catch (_) {}
+
+      // Always format as a single-line JSON string followed by \n for StdioServerTransport
+      const payload = json ? JSON.stringify(json) : trimmed.replace(/[\r\n]+/g, ' ');
+
       // If clients are connected via SSE and this is a post to /messages, use standard SSE return
       if (clients.size > 0 && pathname === '/messages') {
-        child.stdin.write(trimmed + '\n');
+        child.stdin.write(payload + '\n');
         res.writeHead(202, { 'Content-Type': 'text/plain' });
         res.end('Accepted');
         return;
       }
 
       // Otherwise, handle as Streamable HTTP or direct JSON-RPC POST
-      try {
-        const json = JSON.parse(trimmed);
-        if (json.id !== undefined) {
-          log(`[bridge] Queuing HTTP POST waiting for id=${json.id}`);
-          pendingHttpRequests.set(json.id, res);
-          pendingHttpRequests.set(String(json.id), res);
-          
-          const timer = setTimeout(() => {
-            if (pendingHttpRequests.has(json.id)) {
-              pendingHttpRequests.delete(json.id);
-              pendingHttpRequests.delete(String(json.id));
-              if (!res.writableEnded) {
-                log(`[bridge] Direct HTTP POST timed out (id=${json.id})`);
-                res.writeHead(504, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ jsonrpc: '2.0', id: json.id, error: { code: -32000, message: 'Request timed out' } }));
-              }
-            }
-          }, 45000);
-
-          res.on('close', () => {
-            clearTimeout(timer);
+      if (json && json.id !== undefined) {
+        log(`[bridge] Queuing HTTP POST waiting for id=${json.id}`);
+        pendingHttpRequests.set(json.id, res);
+        pendingHttpRequests.set(String(json.id), res);
+        
+        const timer = setTimeout(() => {
+          if (pendingHttpRequests.has(json.id)) {
             pendingHttpRequests.delete(json.id);
             pendingHttpRequests.delete(String(json.id));
-          });
-        }
-      } catch (e) {
-        // not valid json-rpc
+            if (!res.writableEnded) {
+              log(`[bridge] Direct HTTP POST timed out (id=${json.id})`);
+              res.writeHead(504, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ jsonrpc: '2.0', id: json.id, error: { code: -32000, message: 'Request timed out' } }));
+            }
+          }
+        }, 45000);
+
+        res.on('close', () => {
+          clearTimeout(timer);
+          pendingHttpRequests.delete(json.id);
+          pendingHttpRequests.delete(String(json.id));
+        });
       }
 
-      child.stdin.write(trimmed + '\n');
+      child.stdin.write(payload + '\n');
 
       // If notification (no id)
-      if (!trimmed.includes('"id"') && !res.writableEnded) {
+      if ((!json || json.id === undefined) && !res.writableEnded) {
         res.writeHead(202, { 'Content-Type': 'text/plain' });
         res.end('Accepted');
       }
