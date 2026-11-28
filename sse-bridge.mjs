@@ -234,7 +234,7 @@ const server = createServer((req, res) => {
               res.end(JSON.stringify({ jsonrpc: '2.0', id: json.id, error: { code: -32000, message: 'Request timed out' } }));
             }
           }
-        }, 45000);
+        }, 60000);
 
         res.on('close', () => {
           clearTimeout(timer);

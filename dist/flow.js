@@ -1134,8 +1134,10 @@ export async function runGeneration(job) {
     const s = job.params;
     await ensureProjectGrid(page);
     const agent = agentToggle(page);
-    if ((await agent.getAttribute("aria-pressed")) === "true")
-        await agent.click();
+    if (await agent.isVisible().catch(() => false)) {
+        if ((await agent.getAttribute("aria-pressed").catch(() => null)) === "true")
+            await agent.click().catch(() => { });
+    }
     const clear = page.getByRole("button", { name: "Clear prompt" });
     if (await clear.isVisible().catch(() => false))
         await clear.click();
