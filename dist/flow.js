@@ -1,6 +1,6 @@
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import { HOME_DIR, getFlowPage, inEnglish } from "./chrome.js";
 import { extractZip } from "./platform.js";
 const IMAGE_TIMEOUT_MS = 3 * 60_000;
@@ -549,6 +549,12 @@ let downloadsReady = false;
 // directory we own makes the bytes ours the moment they land.
 async function useOwnDownloadDir(page) {
     mkdirSync(DOWNLOAD_DIR, { recursive: true });
+    try {
+        chmodSync(DOWNLOAD_DIR, 0o777);
+        chmodSync(dirname(DOWNLOAD_DIR), 0o777);
+        chownSync(DOWNLOAD_DIR, 1000, 1000);
+        chownSync(dirname(DOWNLOAD_DIR), 1000, 1000);
+    } catch (_) {}
     try {
         const browserCdp = await page.context().browser()?.newBrowserCDPSession().catch(() => null);
         if (browserCdp) await browserCdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOAD_DIR, eventsEnabled: true }).catch(() => {});

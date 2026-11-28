@@ -1,6 +1,11 @@
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, chmodSync, chownSync } from 'node:fs';
 
 const patchScript = `#!/bin/bash
+echo "[patch-chrome] Ensuring download directories permissions for UID 1000..."
+mkdir -p /config/Downloads /config/Desktop /config/flow-mcp/downloads
+chown -R 1000:1000 /config/Downloads /config/Desktop /config/flow-mcp 2>/dev/null || true
+chmod -R 777 /config/Downloads /config/Desktop /config/flow-mcp 2>/dev/null || true
+
 echo "[patch-chrome] Patching /usr/bin/wrapped-chrome..."
 cat << 'CHROME_EOF' > /usr/bin/wrapped-chrome
 #!/bin/bash
@@ -34,4 +39,23 @@ try {
   console.log('[setup-scripts] Successfully wrote /custom-cont-init.d/01-patch-chrome.sh');
 } catch (e) {
   console.error('[setup-scripts.err]', e);
+}
+
+try {
+  mkdirSync('/config/Downloads', { recursive: true });
+  mkdirSync('/config/Desktop', { recursive: true });
+  mkdirSync('/config/flow-mcp/downloads', { recursive: true });
+  chmodSync('/config/Downloads', 0o777);
+  chmodSync('/config/Desktop', 0o777);
+  chmodSync('/config/flow-mcp', 0o777);
+  chmodSync('/config/flow-mcp/downloads', 0o777);
+  try {
+    chownSync('/config/Downloads', 1000, 1000);
+    chownSync('/config/Desktop', 1000, 1000);
+    chownSync('/config/flow-mcp', 1000, 1000);
+    chownSync('/config/flow-mcp/downloads', 1000, 1000);
+  } catch (_) {}
+  console.log('[setup-scripts] Successfully ensured /config permissions for UID 1000');
+} catch (e) {
+  console.error('[setup-scripts.dirs.err]', e);
 }
