@@ -7,6 +7,8 @@ import { createReadStream, existsSync, readFileSync, readdirSync, statSync, unli
 import { resolve, extname, basename } from 'node:path';
 
 const port = Number(process.env.MCP_HTTP_PORT || 8000);
+// Where flow-mcp writes its outputs. Must match FLOW_MCP_OUTPUT in the service; defaults to the old location.
+const OUTPUT_ROOT = process.env.FLOW_MCP_OUTPUT || '/root/flow-mcp-out';
 
 let child = null;
 const clients = new Set();
@@ -172,7 +174,7 @@ const server = createServer((req, res) => {
       res.end(status === 401 ? 'Unauthorized' : 'Not Found');
       return;
     }
-    const roots = { out: resolve('/root/flow-mcp-out'), downloads: resolve('/config/flow-mcp/downloads') };
+    const roots = { out: resolve(OUTPUT_ROOT), downloads: resolve('/config/flow-mcp/downloads') };
     const [, , rootName, ...parts] = pathname.split('/');
     const root = roots[rootName];
     const target = root && parts.length ? resolve(root, ...parts.map((p) => decodeURIComponent(p))) : '';
@@ -194,7 +196,7 @@ const server = createServer((req, res) => {
       res.end(status === 401 ? 'Unauthorized' : 'Not Found');
       return;
     }
-    const roots = { out: resolve('/root/flow-mcp-out'), downloads: resolve('/config/flow-mcp/downloads') };
+    const roots = { out: resolve(OUTPUT_ROOT), downloads: resolve('/config/flow-mcp/downloads') };
     const walk = (dir, base) => {
       if (!existsSync(dir)) return [];
       return readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
@@ -235,7 +237,7 @@ const server = createServer((req, res) => {
       res.end(status === 401 ? 'Unauthorized' : 'Not Found');
       return;
     }
-    const targetDir = url.searchParams.get('dir') || '/root/flow-mcp-out';
+    const targetDir = url.searchParams.get('dir') || OUTPUT_ROOT;
     try {
       if (existsSync(targetDir)) {
         const files = readdirSync(targetDir);
@@ -255,7 +257,7 @@ const server = createServer((req, res) => {
   // Direct file download from /root/flow-mcp-out, /config/Downloads, /config/flow-mcp
   if (pathname.startsWith('/files/') && req.method === 'GET') {
     const relPath = decodeURIComponent(pathname.replace(/^\/files\//, ''));
-    let filePath = resolve('/root/flow-mcp-out', relPath);
+    let filePath = resolve(OUTPUT_ROOT, relPath);
     if (!existsSync(filePath)) filePath = resolve('/config/Downloads', relPath);
     if (!existsSync(filePath)) filePath = resolve('/config/flow-mcp/downloads', relPath);
     if (!existsSync(filePath)) filePath = resolve('/config/Desktop', relPath);
