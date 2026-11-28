@@ -9,7 +9,7 @@ if (role === "none") {
     console.error(`Port ${PORT} is used by another program. Set FLOW_MCP_PORT to a free port.`);
     process.exit(1);
 }
-console.log(role === "owner" ? `Flow Studio running at ${url} (Ctrl+C to stop)` : `Flow Studio is already served by Claude's flow-mcp at ${url}`);
+console.error(role === "owner" ? `Flow Studio running at ${url} (Ctrl+C to stop)` : `Flow Studio is already served by Claude's flow-mcp at ${url}`);
 openUrl(url);
 if (role === "client")
     process.exit(0);

@@ -78,4 +78,4 @@ for (const part of parts)
     at += 2;
   }
 writeFileSync(job.out, wav);
-console.log(JSON.stringify({ seconds: samples / RATE }));
+console.error(JSON.stringify({ seconds: samples / RATE }));

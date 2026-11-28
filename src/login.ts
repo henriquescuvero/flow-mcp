@@ -4,7 +4,7 @@ import { getFlowPage, PROFILE_DIR } from "./chrome.js";
 
 const page = await getFlowPage();
 await page.bringToFront();
-console.log(`Chrome is open on ${page.url()}`);
-console.log(`Profile: ${PROFILE_DIR}`);
-console.log("Sign in to Google in that window, then open or create a Flow project. The session is kept for next time.");
+console.error(`Chrome is open on ${page.url()}`);
+console.error(`Profile: ${PROFILE_DIR}`);
+console.error("Sign in to Google in that window, then open or create a Flow project. The session is kept for next time.");
 process.exit(0);

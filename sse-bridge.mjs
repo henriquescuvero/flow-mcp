@@ -2,6 +2,7 @@ import './setup-chrome.mjs';
 import { dumpLogs } from './debug-config.mjs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { resolve, extname } from 'node:path';
 
@@ -139,6 +140,32 @@ const server = createServer((req, res) => {
   if (pathname === '/logs') {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end(recentLogs.join('\n'));
+    return;
+  }
+
+  // Authenticated file download: GET /files/<project>/<name>, header "Authorization: Bearer <FLOW_FILES_TOKEN>".
+  // Disabled (404) unless FLOW_FILES_TOKEN is set. The token is never logged.
+  if (pathname.startsWith('/files/') && req.method === 'GET') {
+    const token = process.env.FLOW_FILES_TOKEN || '';
+    const given = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    const ok = token.length >= 24 && given.length === token.length &&
+      timingSafeEqual(Buffer.from(given), Buffer.from(token));
+    if (!token || !ok) {
+      res.writeHead(token ? 401 : 404, { 'Content-Type': 'text/plain' });
+      res.end(token ? 'Unauthorized' : 'Not Found');
+      return;
+    }
+    const parts = pathname.slice('/files/'.length).split('/').map((p) => decodeURIComponent(p));
+    const root = resolve('/root/flow-mcp-out');
+    const file = resolve(root, ...parts);
+    if (parts.length !== 2 || parts.some((p) => !p || p.startsWith('.') || p.includes('/')) || !file.startsWith(root + '/') || !existsSync(file) || !statSync(file).isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not Found');
+      return;
+    }
+    const size = statSync(file).size;
+    res.writeHead(200, { 'Content-Type': extname(file) === '.mp4' ? 'video/mp4' : 'application/octet-stream', 'Content-Length': size, 'Content-Disposition': `attachment; filename="${parts[1]}"` });
+    createReadStream(file).pipe(res);
     return;
   }
 

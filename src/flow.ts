@@ -1047,34 +1047,30 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
           const v = el.querySelector("video");
           const vSrc = v && (v.currentSrc || v.src);
           if (vSrc) return { url: vSrc, ext: ".mp4" };
-          const s = el.querySelector("video source");
+          const s = el.querySelector("video source") as HTMLSourceElement | null;
           if (s && s.src) return { url: s.src, ext: ".mp4" };
-          const img = el.querySelector("img[src]");
+          const img = el.querySelector("img[src]") as HTMLImageElement | null;
           if (img && img.src && !img.src.includes("thumbnail")) return { url: img.src, ext: ".png" };
           return null;
         }).catch(() => null);
 
-        if (directMedia && directMedia.url) {
+        // Fetch the file in Node through the browser's own session (cookies included) and write it straight to disk.
+        // It never crosses the MCP connection: a whole video as base64 in one page.evaluate result broke the connection.
+        if (directMedia && /^https?:/.test(directMedia.url)) {
           try {
-            const b64 = await page.evaluate(async (url) => {
-              const res = await fetch(url);
-              const blob = await res.blob();
-              return new Promise((ok, fail) => {
-                const r = new FileReader();
-                r.onloadend = () => ok(r.result.split(',')[1]);
-                r.onerror = fail;
-                r.readAsDataURL(blob);
-              });
-            }, directMedia.url);
-            if (b64 && typeof b64 === "string" && b64.length > 100) {
-              const target = `${targetStem}${directMedia.ext}`;
-              const targetDir = target.substring(0, target.lastIndexOf('/'));
-              if (targetDir) mkdirSync(targetDir, { recursive: true });
-              writeFileSync(target, Buffer.from(b64, "base64"));
-              return [target];
+            const res = await page.context().request.get(directMedia.url);
+            if (res.ok()) {
+              const body = await res.body();
+              if (body.length > 1000) {
+                const target = `${targetStem}${directMedia.ext}`;
+                mkdirSync(dirname(target), { recursive: true });
+                writeFileSync(target, body);
+                console.error(`[download] saved ${target} (${body.length} bytes)`);
+                return [target];
+              }
             }
           } catch (e) {
-            console.log("Direct media fetch failed:", e);
+            console.error("Direct media fetch failed:", e);
           }
         }
       }

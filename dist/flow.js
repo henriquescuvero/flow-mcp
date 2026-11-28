@@ -1,18 +1,19 @@
 import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-
 // rename() fails with EXDEV when source and destination are on different Docker volumes.
 // Fall back to copy+delete so downloads from /config/... can land in /root/flow-mcp-out/...
 function safeMoveSync(src, dest) {
-  try {
-    renameSync(src, dest);
-  } catch (err) {
-    if (err && err.code === "EXDEV") {
-      copyFileSync(src, dest);
-      rmSync(src, { force: true });
-    } else {
-      throw err;
+    try {
+        renameSync(src, dest);
     }
-  }
+    catch (err) {
+        if (err.code === "EXDEV") {
+            copyFileSync(src, dest);
+            rmSync(src, { force: true });
+        }
+        else {
+            throw err;
+        }
+    }
 }
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
@@ -569,16 +570,20 @@ async function useOwnDownloadDir(page) {
         chmodSync(dirname(DOWNLOAD_DIR), 0o777);
         chownSync(DOWNLOAD_DIR, 1000, 1000);
         chownSync(dirname(DOWNLOAD_DIR), 1000, 1000);
-    } catch (_) {}
+    }
+    catch (_) { }
     try {
         const browserCdp = await page.context().browser()?.newBrowserCDPSession().catch(() => null);
-        if (browserCdp) await browserCdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOAD_DIR, eventsEnabled: true }).catch(() => {});
-    } catch (_) {}
+        if (browserCdp)
+            await browserCdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOAD_DIR, eventsEnabled: true }).catch(() => { });
+    }
+    catch (_) { }
     try {
         const cdp = await page.context().newCDPSession(page);
-        await cdp.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: DOWNLOAD_DIR }).catch(() => {});
-        await cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOAD_DIR, eventsEnabled: true }).catch(() => {});
-    } catch (_) {}
+        await cdp.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: DOWNLOAD_DIR }).catch(() => { });
+        await cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOAD_DIR, eventsEnabled: true }).catch(() => { });
+    }
+    catch (_) { }
     downloadsReady = true;
 }
 // Chrome's own Downloads folder, where files land whenever the override above has been reset out from under us.
@@ -669,10 +674,10 @@ function unpackTakes(zip, targetStem) {
     const out = [];
     for (const [i, path] of takes.entries()) {
         const dest = `${targetStem}${i ? `-v${i + 1}` : ""}${extensionOf(path)}`;
-        renameSync(path, dest);
+        safeMoveSync(path, dest);
         out.push(dest);
     }
-    renameSync(zip, `${targetStem}-takes.zip`);
+    safeMoveSync(zip, `${targetStem}-takes.zip`);
     if (!out.length)
         throw new Error("Flow sent a ZIP with nothing usable inside it.");
     return out;
@@ -1037,39 +1042,37 @@ async function downloadTile(page, target, targetStem, quality) {
                 const directMedia = await tile.evaluate((el) => {
                     const v = el.querySelector("video");
                     const vSrc = v && (v.currentSrc || v.src);
-                    if (vSrc) return { url: vSrc, ext: ".mp4" };
+                    if (vSrc)
+                        return { url: vSrc, ext: ".mp4" };
                     const s = el.querySelector("video source");
-                    if (s && s.src) return { url: s.src, ext: ".mp4" };
+                    if (s && s.src)
+                        return { url: s.src, ext: ".mp4" };
                     const img = el.querySelector("img[src]");
-                    if (img && img.src && !img.src.includes("thumbnail")) return { url: img.src, ext: ".png" };
+                    if (img && img.src && !img.src.includes("thumbnail"))
+                        return { url: img.src, ext: ".png" };
                     return null;
                 }).catch(() => null);
-
-                if (directMedia && directMedia.url) {
+                // Fetch the file in Node through the browser's own session (cookies included) and write it straight to disk.
+                // It never crosses the MCP connection: a whole video as base64 in one page.evaluate result broke the connection.
+                if (directMedia && /^https?:/.test(directMedia.url)) {
                     try {
-                        const b64 = await page.evaluate(async (url) => {
-                            const res = await fetch(url);
-                            const blob = await res.blob();
-                            return new Promise((ok, fail) => {
-                                const r = new FileReader();
-                                r.onloadend = () => ok(r.result.split(',')[1]);
-                                r.onerror = fail;
-                                r.readAsDataURL(blob);
-                            });
-                        }, directMedia.url);
-                        if (b64 && typeof b64 === "string" && b64.length > 100) {
-                            const target = `${targetStem}${directMedia.ext}`;
-                            const targetDir = target.substring(0, target.lastIndexOf('/'));
-                            if (targetDir) mkdirSync(targetDir, { recursive: true });
-                            writeFileSync(target, Buffer.from(b64, "base64"));
-                            return [target];
+                        const res = await page.context().request.get(directMedia.url);
+                        if (res.ok()) {
+                            const body = await res.body();
+                            if (body.length > 1000) {
+                                const target = `${targetStem}${directMedia.ext}`;
+                                mkdirSync(dirname(target), { recursive: true });
+                                writeFileSync(target, body);
+                                console.error(`[download] saved ${target} (${body.length} bytes)`);
+                                return [target];
+                            }
                         }
-                    } catch (e) {
-                        console.log("Direct media fetch failed:", e);
+                    }
+                    catch (e) {
+                        console.error("Direct media fetch failed:", e);
                     }
                 }
             }
-
             await hoverTile(page, tile, 250);
             const more = tile.getByRole("button", { name: "More options" });
             // isVisible() answers at once whatever timeout it is given, so wait for the button itself.
@@ -1099,7 +1102,7 @@ async function downloadTile(page, target, targetStem, quality) {
                 saved = unpackTakes(file, targetStem);
             else {
                 const target = `${targetStem}${kind}`;
-                renameSync(file, target);
+                safeMoveSync(file, target);
                 saved = [target];
             }
             await page.keyboard.press("Escape");
@@ -1354,7 +1357,7 @@ async function savePortrait(page, name) {
         throw new Error("Flow never showed the portrait's Download image button");
     const file = await waitForDownloadedFile(page, before, 90_000);
     const portrait = join(dir, `${name.replace(/[^\w.-]+/g, "_")}${extensionOf(file)}`);
-    renameSync(file, portrait);
+    safeMoveSync(file, portrait);
     return portrait;
 }
 // Opens an existing character and restyles its portrait in place (Nano Banana, free) instead of making a new one.
@@ -1529,7 +1532,7 @@ async function downloadScene(page, scene, targetStem) {
     await page.getByRole("button", { name: "Download scene", exact: true }).click();
     const file = await waitForDownloadedFile(page, before, 600_000);
     const target = `${targetStem}${extensionOf(file)}`;
-    renameSync(file, target);
+    safeMoveSync(file, target);
     await page.getByRole("button", { name: "Back button to go to previous page" }).click().catch(() => { });
     await pause(page, 2000);
     await ensureProjectGrid(page).catch(() => { });
