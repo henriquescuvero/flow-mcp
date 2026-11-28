@@ -561,7 +561,7 @@ const SYSTEM_DOWNLOADS = join(homedir(), "Downloads");
 // Everything already sitting in either folder, so a new arrival can be told apart from what was there before.
 function downloadsNow() {
     const seen = new Set();
-    for (const dir of [DOWNLOAD_DIR, SYSTEM_DOWNLOADS])
+    for (const dir of [DOWNLOAD_DIR, SYSTEM_DOWNLOADS, "/config/Downloads", "/config/Desktop"])
         if (existsSync(dir))
             for (const f of readdirSync(dir))
                 seen.add(`${dir}/${f}`);
@@ -577,7 +577,7 @@ async function waitForDownloadedFile(page, before, timeoutMs) {
         await pause(page, 250);
         // Both places: ours, and Chrome's own folder for when the override has been reset behind our back.
         const candidates = [];
-        for (const dir of [DOWNLOAD_DIR, SYSTEM_DOWNLOADS]) {
+        for (const dir of [DOWNLOAD_DIR, SYSTEM_DOWNLOADS, "/config/Downloads", "/config/Desktop"]) {
             if (!existsSync(dir))
                 continue;
             for (const f of readdirSync(dir)) {

@@ -142,11 +142,33 @@ const server = createServer((req, res) => {
     return;
   }
 
-  // Direct file download from /root/flow-mcp-out
+  // List directory contents for diagnosis
+  if (pathname === '/ls' && req.method === 'GET') {
+    const targetDir = url.searchParams.get('dir') || '/root/flow-mcp-out';
+    try {
+      if (existsSync(targetDir)) {
+        const files = readdirSync(targetDir);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ dir: targetDir, files }));
+      } else {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Directory does not exist', dir: targetDir }));
+      }
+    } catch (e) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: e.message }));
+    }
+    return;
+  }
+
+  // Direct file download from /root/flow-mcp-out, /config/Downloads, /config/flow-mcp
   if (pathname.startsWith('/files/') && req.method === 'GET') {
     const relPath = decodeURIComponent(pathname.replace(/^\/files\//, ''));
-    const filePath = resolve('/root/flow-mcp-out', relPath);
-    if (!filePath.startsWith('/root/flow-mcp-out') || !existsSync(filePath)) {
+    let filePath = resolve('/root/flow-mcp-out', relPath);
+    if (!existsSync(filePath)) filePath = resolve('/config/Downloads', relPath);
+    if (!existsSync(filePath)) filePath = resolve('/config/flow-mcp/downloads', relPath);
+    if (!existsSync(filePath)) filePath = resolve('/config/Desktop', relPath);
+    if (!existsSync(filePath)) {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('File not found');
       return;
