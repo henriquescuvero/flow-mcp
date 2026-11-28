@@ -2,19 +2,12 @@ import { existsSync, readFileSync } from 'node:fs';
 
 export function dumpLogs(logFn) {
   try {
-    if (existsSync('/proc/net/tcp')) {
-      const tcp = readFileSync('/proc/net/tcp', 'utf8');
-      const ports = tcp.split('\n').slice(1).map(l => {
-        const parts = l.trim().split(/\s+/);
-        if (parts.length > 2) {
-          const hexPort = parts[1].split(':')[1];
-          if (hexPort) return parseInt(hexPort, 16);
-        }
-        return null;
-      }).filter(Boolean);
-      logFn('[listening.ports] ' + [...new Set(ports)].join(', '));
+    for (const f of ['/config/chrome-data/DevToolsActivePort', '/config/.config/google-chrome/DevToolsActivePort']) {
+      if (existsSync(f)) {
+        logFn(`[found.devtools] ${f}:\n` + readFileSync(f, 'utf8'));
+      }
     }
   } catch (e) {
-    logFn('[listening.ports.err] ' + e.message);
+    logFn('[devtools.err] ' + e.message);
   }
 }
