@@ -7,7 +7,7 @@ try {
   if (existsSync('/config')) {
     mkdirSync(autostartDir, { recursive: true });
     const content = `#!/bin/bash
-rm -f /config/google-chrome/Singleton*
+rm -f /config/chrome-data/Singleton*
 /usr/bin/google-chrome \\
   --no-first-run \\
   --no-sandbox \\
@@ -15,7 +15,7 @@ rm -f /config/google-chrome/Singleton*
   --start-maximized \\
   --remote-debugging-port=9222 \\
   --remote-debugging-address=0.0.0.0 \\
-  --user-data-dir=/config/google-chrome \\
+  --user-data-dir=/config/chrome-data \\
   https://flow.google.com/?hl=en > /dev/null 2>&1 &
 `;
     writeFileSync(autostartFile, content, { mode: 0o755 });
