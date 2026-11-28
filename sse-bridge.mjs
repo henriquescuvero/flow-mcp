@@ -3,12 +3,14 @@ import { dumpLogs } from './debug-config.mjs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve, extname, basename } from 'node:path';
 
 const port = Number(process.env.MCP_HTTP_PORT || 8000);
 // Where flow-mcp writes its outputs. Must match FLOW_MCP_OUTPUT in the service; defaults to the old location.
 const OUTPUT_ROOT = process.env.FLOW_MCP_OUTPUT || '/root/flow-mcp-out';
+// The only folder the upload route may write to (input images for Flow, e.g. first_frame).
+const ENTRADA_DIR = '/config/flow-mcp-out/entrada';
 
 let child = null;
 const clients = new Set();
@@ -167,6 +169,60 @@ const server = createServer((req, res) => {
   //   GET /files/out/<relative path>        -> file under /root/flow-mcp-out (final outputs)
   //   GET /files/downloads/<relative path>  -> file under /config/flow-mcp/downloads (raw Chrome downloads)
   //   DELETE /files/<root>/<relative path>   -> removes ONE regular file under those roots (never a folder)
+  //   POST /files/in/<name>                  -> uploads one image (.jpg/.jpeg/.png/.webp, max 10 MB) into ENTRADA_DIR only
+  if (pathname.startsWith('/files/in/') && req.method === 'POST') {
+    const status = tokenStatus();
+    if (status !== 200) {
+      res.writeHead(status, { 'Content-Type': 'text/plain' });
+      res.end(status === 401 ? 'Unauthorized' : 'Not Found');
+      return;
+    }
+    const MAX_UPLOAD = 10 * 1024 * 1024;
+    const name = decodeURIComponent(pathname.slice('/files/in/'.length));
+    const valid = name && !name.includes('/') && !name.includes('\\') && !name.includes('..') && !name.startsWith('.') &&
+      /\.(jpe?g|png|webp)$/i.test(name);
+    if (!valid) {
+      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.end('Bad name or extension');
+      return;
+    }
+    const declared = Number(req.headers['content-length'] || 0);
+    if (declared > MAX_UPLOAD) {
+      res.writeHead(413, { 'Content-Type': 'text/plain' });
+      res.end('Too large');
+      req.resume();
+      return;
+    }
+    const chunks = [];
+    let size = 0;
+    let tooLarge = false;
+    req.on('data', (chunk) => {
+      if (tooLarge) return;
+      size += chunk.length;
+      if (size > MAX_UPLOAD) {
+        tooLarge = true;
+        res.writeHead(413, { 'Content-Type': 'text/plain' });
+        res.end('Too large');
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (tooLarge) return;
+      const target = resolve(ENTRADA_DIR, name);
+      if (!target.startsWith(ENTRADA_DIR + '/')) {
+        res.writeHead(400, { 'Content-Type': 'text/plain' });
+        res.end('Bad name');
+        return;
+      }
+      mkdirSync(ENTRADA_DIR, { recursive: true });
+      writeFileSync(target, Buffer.concat(chunks));
+      log(`[files.uploaded] ${target} (${size} bytes)`);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ saved: target, bytes: size }));
+    });
+    return;
+  }
   if (pathname.startsWith('/files/') && req.method === 'DELETE') {
     const status = tokenStatus();
     if (status !== 200) {
