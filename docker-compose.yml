@@ -1,0 +1,37 @@
+services:
+  omnichrome:
+    image: xorao/omnichrome:latest
+    restart: always
+    environment:
+      - DISPLAY=:99
+      - RESOLUTION_WIDTH=1366
+      - RESOLUTION_HEIGHT=768
+      - TZ=America/Sao_Paulo
+      - HOMEPAGE_URL=https://flow.google.com/?hl=en
+      - AUTO_UPDATE=true
+    volumes:
+      - flow-profile:/data/profile
+    shm_size: "2gb"
+
+  flow-mcp:
+    image: node:22-bookworm-slim
+    restart: always
+    network_mode: service:omnichrome
+    volumes:
+      - flow-profile:/data/profile
+      - .:/app
+    environment:
+      - FLOW_MCP_CDP_PORT=9222
+      - FLOW_MCP_HOME=/data/profile/flow-mcp
+      - MCP_HTTP_PORT=8000
+    command: >
+      bash -c "
+      apt-get update && apt-get install -y --no-install-recommends git ffmpeg ca-certificates &&
+      cd /app &&
+      npm install &&
+      npm run build &&
+      npm start
+      "
+
+volumes:
+  flow-profile:
