@@ -1,79 +1,74 @@
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
 
 const port = Number(process.env.MCP_HTTP_PORT || 8000);
 
 let child = null;
-const sseClients = new Set();
-const pendingRequests = new Map(); // id -> { res, timer }
-let stdoutBuffer = '';
+const clients = new Set();
+const pendingHttpRequests = new Map(); // id -> res
+const recentLogs = [];
+
+function log(msg) {
+  console.log(msg);
+  recentLogs.push(`[${new Date().toISOString()}] ${msg}`);
+  if (recentLogs.length > 100) recentLogs.shift();
+}
 
 function startChild() {
-  console.log('Starting flow-mcp stdio child process...');
-  child = spawn(process.execPath, ['dist/index.js'], {
+  log('Starting flow-mcp stdio child process...');
+  child = spawn('node', ['dist/index.js'], {
     env: { ...process.env },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
 
+  let buffer = '';
   child.stdout.on('data', (chunk) => {
-    stdoutBuffer += chunk.toString();
-    const lines = stdoutBuffer.split('\n');
-    stdoutBuffer = lines.pop();
+    buffer += chunk.toString();
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
     for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-
-      let msg = null;
+      if (!line.trim()) continue;
+      log(`[child.stdout] ${line.slice(0, 200)}...`);
+      
+      // Check if any direct HTTP POST is waiting for this response
       try {
-        msg = JSON.parse(trimmed);
-      } catch (err) {
-        console.error('Failed to parse stdout line as JSON:', trimmed);
-        continue;
-      }
-
-      // 1. If this message matches a pending HTTP POST request, resolve it
-      if (msg && msg.id !== undefined && pendingRequests.has(msg.id)) {
-        const pending = pendingRequests.get(msg.id);
-        pendingRequests.delete(msg.id);
-        clearTimeout(pending.timer);
-        try {
-          pending.res.writeHead(200, {
-            'Content-Type': 'application/json',
-            'mcp-session-id': pending.sessionId,
-          });
-          pending.res.end(JSON.stringify(msg));
-        } catch (e) {
-          console.error('Error responding to HTTP request:', e);
+        const msg = JSON.parse(line);
+        const reqId = msg.id;
+        if (reqId !== undefined) {
+          const matchKey = pendingHttpRequests.has(reqId) ? reqId : 
+                           pendingHttpRequests.has(String(reqId)) ? String(reqId) : 
+                           pendingHttpRequests.has(Number(reqId)) ? Number(reqId) : null;
+          if (matchKey !== null) {
+            const waitingRes = pendingHttpRequests.get(matchKey);
+            pendingHttpRequests.delete(matchKey);
+            if (!waitingRes.writableEnded) {
+              log(`[bridge] Responding to waiting HTTP POST (id=${reqId})`);
+              waitingRes.writeHead(200, { 'Content-Type': 'application/json' });
+              waitingRes.end(line);
+            }
+          }
         }
+      } catch (err) {
+        // ignore JSON parse error for logging
       }
 
-      // 2. Broadcast to all active SSE clients
-      for (const client of sseClients) {
+      // Broadcast to all active SSE subscribers
+      for (const client of clients) {
         try {
-          client.write(`event: message\ndata: ${trimmed}\n\n`);
+          client.write(`event: message\ndata: ${line}\n\n`);
         } catch (e) {
-          sseClients.delete(client);
+          clients.delete(client);
         }
       }
     }
   });
 
   child.on('error', (err) => {
-    console.error('Child spawn error:', err);
+    log(`Child spawn error: ${err}`);
   });
 
   child.on('exit', (code) => {
-    console.log(`flow-mcp child exited with code ${code}, restarting in 2s...`);
-    // Reject all pending requests
-    for (const [id, pending] of pendingRequests.entries()) {
-      clearTimeout(pending.timer);
-      try {
-        pending.res.writeHead(502, { 'Content-Type': 'application/json' });
-        pending.res.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Server process exited' } }));
-      } catch (_) {}
-    }
-    pendingRequests.clear();
+    log(`flow-mcp child exited with code ${code}, restarting in 2s...`);
     setTimeout(startChild, 2000);
   });
 }
@@ -82,9 +77,8 @@ startChild();
 
 const server = createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, HEAD, DELETE');
-  res.setHeader('Access-Control-Allow-Headers', '*');
-  res.setHeader('Access-Control-Expose-Headers', 'mcp-session-id, Content-Type');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-flow-token, Accept');
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
@@ -93,97 +87,145 @@ const server = createServer((req, res) => {
   }
 
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-  const pathname = url.pathname;
+  const pathname = url.pathname.replace(/\/+$/, '') || '/';
+  const accept = req.headers.accept || '';
 
-  // Healthcheck
-  if (pathname === '/health' || pathname === '/api/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'ok', name: 'flow-mcp', mode: 'streamable-http+sse' }));
+  log(`[http.req] ${req.method} ${url.pathname}${url.search} (accept: ${accept})`);
+
+  // Logs endpoint for diagnosis
+  if (pathname === '/logs') {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end(recentLogs.join('\n'));
     return;
   }
 
-  // Handle SSE GET stream (either explicitly /sse or GET with Accept: text/event-stream)
-  const accept = req.headers['accept'] || '';
-  const wantsSse = req.method === 'GET' && (pathname === '/sse' || accept.includes('text/event-stream'));
+  // Handle HEAD requests
+  if (req.method === 'HEAD') {
+    res.writeHead(200, {
+      'Content-Type': pathname === '/sse' || pathname === '/mcp' ? 'text/event-stream' : 'application/json',
+      'Cache-Control': 'no-cache',
+    });
+    res.end();
+    return;
+  }
 
-  if (wantsSse) {
+  // Health check endpoint
+  if ((pathname === '/health' || pathname === '/api/health') && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: 'ok', name: 'flow-mcp', mode: 'sse' }));
+    return;
+  }
+
+  // SSE streaming endpoint (supports /sse, /mcp, or root with event-stream header)
+  const isSsePath = pathname === '/sse' || pathname === '/mcp';
+  const isSseRequest = isSsePath || accept.includes('text/event-stream');
+
+  if (isSseRequest && req.method === 'GET') {
+    log(`[bridge] Starting SSE stream for client (total=${clients.size + 1})`);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache, no-transform',
+      'Cache-Control': 'no-cache',
       'Connection': 'keep-alive',
       'X-Accel-Buffering': 'no',
     });
-    // For legacy SSE clients, send the endpoint event
-    res.write(`event: endpoint\ndata: /messages\n\n`);
-    sseClients.add(res);
+    // Send endpoint event for MCP SSE protocol with absolute URL
+    const host = req.headers.host || 'flow-mcp.henrique.7osjvf.easypanel.host';
+    const proto = req.headers['x-forwarded-proto'] || 'https';
+    res.write(`event: endpoint\ndata: ${proto}://${host}/messages\n\n`);
+    clients.add(res);
     req.on('close', () => {
-      sseClients.delete(res);
+      log('[bridge] SSE client disconnected');
+      clients.delete(res);
     });
     return;
   }
 
-  // Plain GET without text/event-stream on root or /mcp
-  if (req.method === 'GET' || req.method === 'HEAD') {
+  // If plain GET on root, return info
+  if (pathname === '/' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'ok', name: 'flow-mcp', mode: 'streamable-http+sse' }));
+    res.end(JSON.stringify({ status: 'ok', name: 'flow-mcp', mode: 'sse', sseEndpoint: '/sse', messagesEndpoint: '/messages' }));
     return;
   }
 
-  // Handle POST (JSON-RPC) on ANY endpoint: /messages, /mcp, /sse, /
+  // POST requests (supports /messages, /sse, /mcp, or /)
   if (req.method === 'POST') {
     let body = '';
-    req.on('data', (chunk) => (body += chunk));
+    req.on('data', (c) => (body += c));
     req.on('end', () => {
+      const trimmed = body.trim();
+      log(`[http.post] path=${pathname} clients=${clients.size} body=${trimmed.slice(0, 150)}`);
+      
       if (!child || !child.stdin) {
-        res.writeHead(503, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Process not ready' } }));
+        res.writeHead(503, { 'Content-Type': 'text/plain' });
+        res.end('Service Unavailable');
         return;
       }
 
-      let parsed = null;
-      try {
-        parsed = JSON.parse(body);
-      } catch (e) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' } }));
-        return;
-      }
-
-      const sessionId = req.headers['mcp-session-id'] || randomUUID();
-
-      // If notification (no id)
-      if (parsed.id === undefined) {
-        child.stdin.write(body.trim() + '\n');
-        res.writeHead(202, {
-          'Content-Type': 'text/plain',
-          'mcp-session-id': sessionId,
-        });
+      // If clients are connected via SSE and this is a post to /messages, use standard SSE return
+      if (clients.size > 0 && pathname === '/messages') {
+        child.stdin.write(trimmed + '\n');
+        res.writeHead(202, { 'Content-Type': 'text/plain' });
         res.end('Accepted');
         return;
       }
 
-      // If request with ID, wait for response
-      const timer = setTimeout(() => {
-        if (pendingRequests.has(parsed.id)) {
-          pendingRequests.delete(parsed.id);
-          try {
-            res.writeHead(504, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ jsonrpc: '2.0', id: parsed.id, error: { code: -32603, message: 'Request timeout' } }));
-          } catch (_) {}
-        }
-      }, 45000);
+      // Otherwise, handle as Streamable HTTP or direct JSON-RPC POST
+      try {
+        const json = JSON.parse(trimmed);
+        if (json.id !== undefined) {
+          // Register waiting HTTP request
+          pendingHttpRequests.set(json.id, res);
+          pendingHttpRequests.set(String(json.id), res);
+          
+          // Set a 30s timeout so connection doesn't hang indefinitely
+          const timer = setTimeout(() => {
+            if (pendingHttpRequests.has(json.id)) {
+              pendingHttpRequests.delete(json.id);
+              pendingHttpRequests.delete(String(json.id));
+              if (!res.writableEnded) {
+                log(`[bridge] Direct HTTP POST timed out (id=${json.id})`);
+                res.writeHead(504, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ jsonrpc: '2.0', id: json.id, error: { code: -32000, message: 'Request timed out' } }));
+              }
+            }
+          }, 30000);
 
-      pendingRequests.set(parsed.id, { res, timer, sessionId });
-      child.stdin.write(body.trim() + '\n');
+          req.on('close', () => {
+            clearTimeout(timer);
+            pendingHttpRequests.delete(json.id);
+            pendingHttpRequests.delete(String(json.id));
+          });
+        }
+      } catch (e) {
+        // not valid json-rpc, just write anyway
+      }
+
+      child.stdin.write(trimmed + '\n');
+
+      // If notification (no id)
+      if (!trimmed.includes('"id"') && !res.writableEnded) {
+        res.writeHead(202, { 'Content-Type': 'text/plain' });
+        res.end('Accepted');
+      }
     });
     return;
   }
 
-  // Fallback
-  res.writeHead(405, { 'Content-Type': 'text/plain' });
-  res.end('Method Not Allowed');
+  res.writeHead(404, { 'Content-Type': 'text/plain' });
+  res.end('Not Found');
+});
+
+server.on('error', (err) => {
+  console.error('HTTP server error:', err);
+  if (err.code === 'EADDRINUSE') {
+    console.log('Port in use, retrying in 2s...');
+    setTimeout(() => {
+      server.close();
+      server.listen(port, '0.0.0.0');
+    }, 2000);
+  }
 });
 
 server.listen(port, '0.0.0.0', () => {
-  console.log(`MCP Streamable HTTP / SSE bridge listening on port ${port}`);
+  log(`MCP SSE bridge listening on port ${port}`);
 });
