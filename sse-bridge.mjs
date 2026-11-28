@@ -136,26 +136,39 @@ const server = createServer((req, res) => {
 
   log(`[http.req] ${req.method} ${url.pathname}${url.search} (accept: ${accept})`);
 
+  // Diagnosis and file routes all need "Authorization: Bearer <FLOW_FILES_TOKEN>". Without the env var they answer 404
+  // (disabled); with it, a missing or wrong token gets 401. The token is never logged.
+  const tokenStatus = () => {
+    const token = process.env.FLOW_FILES_TOKEN || '';
+    if (!token) return 404;
+    const given = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    const ok = token.length >= 24 && given.length === token.length &&
+      timingSafeEqual(Buffer.from(given), Buffer.from(token));
+    return ok ? 200 : 401;
+  };
+
   // Logs endpoint for diagnosis
   if (pathname === '/logs') {
+    const status = tokenStatus();
+    if (status !== 200) {
+      res.writeHead(status, { 'Content-Type': 'text/plain' });
+      res.end(status === 401 ? 'Unauthorized' : 'Not Found');
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end(recentLogs.join('\n'));
     return;
   }
 
-  // Authenticated file access, header "Authorization: Bearer <FLOW_FILES_TOKEN>". Disabled (404) unless the token is set.
-  // The token is never logged.
+  // Authenticated file access.
   //   GET /files-list                       -> every file under both roots, with size and mtime
   //   GET /files/out/<relative path>        -> file under /root/flow-mcp-out (final outputs)
   //   GET /files/downloads/<relative path>  -> file under /config/flow-mcp/downloads (raw Chrome downloads)
   if ((pathname === '/files-list' || pathname.startsWith('/files/')) && req.method === 'GET') {
-    const token = process.env.FLOW_FILES_TOKEN || '';
-    const given = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-    const ok = token.length >= 24 && given.length === token.length &&
-      timingSafeEqual(Buffer.from(given), Buffer.from(token));
-    if (!token || !ok) {
-      res.writeHead(token ? 401 : 404, { 'Content-Type': 'text/plain' });
-      res.end(token ? 'Unauthorized' : 'Not Found');
+    const status = tokenStatus();
+    if (status !== 200) {
+      res.writeHead(status, { 'Content-Type': 'text/plain' });
+      res.end(status === 401 ? 'Unauthorized' : 'Not Found');
       return;
     }
     const roots = { out: resolve('/root/flow-mcp-out'), downloads: resolve('/config/flow-mcp/downloads') };
@@ -193,6 +206,12 @@ const server = createServer((req, res) => {
 
   // List directory contents for diagnosis
   if (pathname === '/ls' && req.method === 'GET') {
+    const status = tokenStatus();
+    if (status !== 200) {
+      res.writeHead(status, { 'Content-Type': 'text/plain' });
+      res.end(status === 401 ? 'Unauthorized' : 'Not Found');
+      return;
+    }
     const targetDir = url.searchParams.get('dir') || '/root/flow-mcp-out';
     try {
       if (existsSync(targetDir)) {
