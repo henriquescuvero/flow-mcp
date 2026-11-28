@@ -16,11 +16,13 @@ services:
   flow-mcp:
     image: node:22-bookworm-slim
     restart: always
-    network_mode: service:omnichrome
+    depends_on:
+      - omnichrome
     volumes:
       - flow-profile:/data/profile
       - .:/app
     environment:
+      - FLOW_MCP_CDP_HOST=omnichrome
       - FLOW_MCP_CDP_PORT=9222
       - FLOW_MCP_HOME=/data/profile/flow-mcp
       - MCP_HTTP_PORT=8000
