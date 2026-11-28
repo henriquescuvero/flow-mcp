@@ -3,7 +3,7 @@ import { dumpLogs } from './debug-config.mjs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { resolve, extname, basename } from 'node:path';
 
 const port = Number(process.env.MCP_HTTP_PORT || 8000);
@@ -164,6 +164,29 @@ const server = createServer((req, res) => {
   //   GET /files-list                       -> every file under both roots, with size and mtime
   //   GET /files/out/<relative path>        -> file under /root/flow-mcp-out (final outputs)
   //   GET /files/downloads/<relative path>  -> file under /config/flow-mcp/downloads (raw Chrome downloads)
+  //   DELETE /files/<root>/<relative path>   -> removes ONE regular file under those roots (never a folder)
+  if (pathname.startsWith('/files/') && req.method === 'DELETE') {
+    const status = tokenStatus();
+    if (status !== 200) {
+      res.writeHead(status, { 'Content-Type': 'text/plain' });
+      res.end(status === 401 ? 'Unauthorized' : 'Not Found');
+      return;
+    }
+    const roots = { out: resolve('/root/flow-mcp-out'), downloads: resolve('/config/flow-mcp/downloads') };
+    const [, , rootName, ...parts] = pathname.split('/');
+    const root = roots[rootName];
+    const target = root && parts.length ? resolve(root, ...parts.map((p) => decodeURIComponent(p))) : '';
+    if (!root || !target.startsWith(root + '/') || !existsSync(target) || !statSync(target).isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not Found');
+      return;
+    }
+    unlinkSync(target);
+    log(`[files.deleted] ${target}`);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ deleted: target }));
+    return;
+  }
   if ((pathname === '/files-list' || pathname.startsWith('/files/')) && req.method === 'GET') {
     const status = tokenStatus();
     if (status !== 200) {
