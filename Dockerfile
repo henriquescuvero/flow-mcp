@@ -1,48 +1,33 @@
-FROM node:22-bookworm
+FROM xorao/omnichrome:latest
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV DISPLAY=:99
-ENV RESOLUTION=1280x800x24
+ENV HOMEPAGE_URL="https://flow.google.com/?hl=en"
+ENV FLOW_MCP_CDP_PORT=9222
 ENV FLOW_MCP_HOME=/root/.flow-mcp
 ENV MCP_HTTP_PORT=8000
 
-# Install system dependencies, Google Chrome, Xvfb, fluxbox, x11vnc, novnc
+# Install Node.js 22 and ffmpeg
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    wget \
     curl \
-    ca-certificates \
-    xvfb \
-    fluxbox \
-    x11vnc \
-    novnc \
-    python3-websockify \
-    supervisor \
-    git \
     ffmpeg \
-    procps \
-    net-tools \
-    fonts-liberation \
-    libasound2 \
-    libnss3 \
-    && wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
-    && apt-get install -y --no-install-recommends ./google-chrome-stable_current_amd64.deb \
-    && rm google-chrome-stable_current_amd64.deb \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+# Point /data/profile to /root/.flow-mcp so Chrome session persists on the Easypanel volume
+RUN mkdir -p /root/.flow-mcp && rm -rf /data/profile && ln -s /root/.flow-mcp /data/profile
 
 WORKDIR /app
 
 # Copy repo content
 COPY . /app
 
-# Build flow-mcp
+# Install dependencies and build
 RUN npm install && npm run build
 
-COPY supervisord.conf /etc/supervisor/supervisord.conf
-COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+# Add flow-mcp service to supervisor
+RUN printf "\n[program:flow-mcp]\ncommand=/usr/bin/env node sse-bridge.mjs\ndirectory=/app\npriority=8\nautorestart=true\nenvironment=DISPLAY=\":99\",MCP_HTTP_PORT=\"8000\",FLOW_MCP_CDP_PORT=\"9222\",FLOW_MCP_PORT=\"8787\",FLOW_MCP_HOME=\"/root/.flow-mcp\"\nstdout_logfile=/var/log/supervisor/flow_mcp.log\nstderr_logfile=/var/log/supervisor/flow_mcp.err\n" >> /etc/supervisor/supervisord.conf
 
-EXPOSE 6080 8000 8787
+EXPOSE 6080 8000 9222 8787
 
 VOLUME ["/root/.flow-mcp"]
-
-ENTRYPOINT ["/entrypoint.sh"]
