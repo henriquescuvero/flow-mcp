@@ -2,7 +2,8 @@ import './setup-chrome.mjs';
 import { dumpLogs } from './debug-config.mjs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { resolve, extname } from 'node:path';
 
 const port = Number(process.env.MCP_HTTP_PORT || 8000);
 
@@ -138,6 +139,37 @@ const server = createServer((req, res) => {
   if (pathname === '/logs') {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end(recentLogs.join('\n'));
+    return;
+  }
+
+  // Direct file download from /root/flow-mcp-out
+  if (pathname.startsWith('/files/') && req.method === 'GET') {
+    const relPath = decodeURIComponent(pathname.replace(/^\/files\//, ''));
+    const filePath = resolve('/root/flow-mcp-out', relPath);
+    if (!filePath.startsWith('/root/flow-mcp-out') || !existsSync(filePath)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('File not found');
+      return;
+    }
+    const stat = statSync(filePath);
+    const mimeTypes = {
+      '.mp4': 'video/mp4',
+      '.webm': 'video/webm',
+      '.mov': 'video/quicktime',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.png': 'image/png',
+      '.gif': 'image/gif'
+    };
+    const ext = extname(filePath).toLowerCase();
+    const contentType = mimeTypes[ext] || 'application/octet-stream';
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Content-Length': stat.size,
+      'Accept-Ranges': 'bytes',
+      'Access-Control-Allow-Origin': '*'
+    });
+    createReadStream(filePath).pipe(res);
     return;
   }
 
