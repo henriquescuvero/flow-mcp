@@ -1,4 +1,4 @@
-import './setup-chrome.mjs';
+import './setup-chrome.mjs'; import { dumpLogs } from './debug-config.mjs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -111,7 +111,7 @@ function startChild() {
   });
 }
 
-startChild();
+dumpLogs(log); startChild();
 setInterval(checkCdp, 10000);
 checkCdp();
 

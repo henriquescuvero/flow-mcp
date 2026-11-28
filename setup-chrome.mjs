@@ -11,7 +11,7 @@ rm -f /config/chrome-data/Singleton*
   --remote-debugging-address=0.0.0.0 \\
   --user-data-dir=/config/chrome-data \\
   --ozone-platform=wayland \\
-  https://flow.google.com/?hl=en > /dev/null 2>&1 &
+  https://flow.google.com/?hl=en > /config/chrome.log 2>&1 &
 `;
 
 try {
