@@ -11,14 +11,33 @@ const recentLogs = [];
 function log(msg) {
   console.log(msg);
   recentLogs.push(`[${new Date().toISOString()}] ${msg}`);
-  if (recentLogs.length > 100) recentLogs.shift();
+  if (recentLogs.length > 200) recentLogs.shift();
+}
+
+async function checkCdp() {
+  const cdpUrl = process.env.FLOW_MCP_CDP_URL || `http://${process.env.FLOW_MCP_CDP_HOST || '127.0.0.1'}:${process.env.FLOW_MCP_CDP_PORT || 9222}`;
+  try {
+    const res = await fetch(`${cdpUrl}/json/version`, { signal: AbortSignal.timeout(2000) });
+    if (res.ok) {
+      const data = await res.json();
+      log(`[cdp.ok] Connected to Chrome CDP at ${cdpUrl}: ${data.Browser}`);
+    } else {
+      log(`[cdp.err] CDP returned status ${res.status}`);
+    }
+  } catch (err) {
+    log(`[cdp.err] Cannot reach Chrome CDP at ${cdpUrl}: ${err.message}`);
+  }
 }
 
 function startChild() {
   log('Starting flow-mcp stdio child process...');
   child = spawn('node', ['dist/index.js'], {
     env: { ...process.env },
-    stdio: ['pipe', 'pipe', 'inherit'],
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+
+  child.stderr.on('data', (chunk) => {
+    log(`[child.stderr] ${chunk.toString().trim()}`);
   });
 
   let buffer = '';
@@ -80,6 +99,8 @@ function startChild() {
 }
 
 startChild();
+setInterval(checkCdp, 15000);
+checkCdp();
 
 const server = createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -118,7 +139,7 @@ const server = createServer((req, res) => {
   // Health check endpoint
   if ((pathname === '/health' || pathname === '/api/health') && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'ok', name: 'flow-mcp', mode: 'sse' }));
+    res.end(JSON.stringify({ status: 'ok', name: 'flow-mcp', mode: 'streamable-http+sse' }));
     return;
   }
 
@@ -134,7 +155,6 @@ const server = createServer((req, res) => {
       'Connection': 'keep-alive',
       'X-Accel-Buffering': 'no',
     });
-    // Send endpoint event for MCP SSE protocol with absolute URL
     const host = req.headers.host || 'flow-mcp.henrique.7osjvf.easypanel.host';
     const proto = req.headers['x-forwarded-proto'] || 'https';
     res.write(`event: endpoint\ndata: ${proto}://${host}/messages\n\n`);
@@ -149,7 +169,7 @@ const server = createServer((req, res) => {
   // If plain GET on root, return info
   if (pathname === '/' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'ok', name: 'flow-mcp', mode: 'sse', sseEndpoint: '/sse', messagesEndpoint: '/messages' }));
+    res.end(JSON.stringify({ status: 'ok', name: 'flow-mcp', mode: 'streamable-http+sse', sseEndpoint: '/sse', messagesEndpoint: '/messages' }));
     return;
   }
 
@@ -193,7 +213,7 @@ const server = createServer((req, res) => {
                 res.end(JSON.stringify({ jsonrpc: '2.0', id: json.id, error: { code: -32000, message: 'Request timed out' } }));
               }
             }
-          }, 30000);
+          }, 35000);
 
           res.on('close', () => {
             clearTimeout(timer);
@@ -202,7 +222,7 @@ const server = createServer((req, res) => {
           });
         }
       } catch (e) {
-        // not valid json-rpc, just write anyway
+        // not valid json-rpc
       }
 
       child.stdin.write(trimmed + '\n');
@@ -218,17 +238,6 @@ const server = createServer((req, res) => {
 
   res.writeHead(404, { 'Content-Type': 'text/plain' });
   res.end('Not Found');
-});
-
-server.on('error', (err) => {
-  console.error('HTTP server error:', err);
-  if (err.code === 'EADDRINUSE') {
-    console.log('Port in use, retrying in 2s...');
-    setTimeout(() => {
-      server.close();
-      server.listen(port, '0.0.0.0');
-    }, 2000);
-  }
 });
 
 server.listen(port, '0.0.0.0', () => {
