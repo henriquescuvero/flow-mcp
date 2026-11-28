@@ -1,5 +1,7 @@
+import './setup-chrome.mjs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 
 const port = Number(process.env.MCP_HTTP_PORT || 8000);
 
@@ -12,6 +14,17 @@ function log(msg) {
   console.log(msg);
   recentLogs.push(`[${new Date().toISOString()}] ${msg}`);
   if (recentLogs.length > 200) recentLogs.shift();
+}
+
+try {
+  if (existsSync('/config')) {
+    log('[config.ls] ' + readdirSync('/config').join(', '));
+    if (existsSync('/config/.config/openbox/autostart')) {
+      log('[config.autostart]\n' + readFileSync('/config/.config/openbox/autostart', 'utf8'));
+    }
+  }
+} catch (e) {
+  log('[config.readErr] ' + e.message);
 }
 
 async function checkCdp() {
@@ -99,7 +112,7 @@ function startChild() {
 }
 
 startChild();
-setInterval(checkCdp, 15000);
+setInterval(checkCdp, 10000);
 checkCdp();
 
 const server = createServer((req, res) => {
@@ -213,7 +226,7 @@ const server = createServer((req, res) => {
                 res.end(JSON.stringify({ jsonrpc: '2.0', id: json.id, error: { code: -32000, message: 'Request timed out' } }));
               }
             }
-          }, 35000);
+          }, 45000);
 
           res.on('close', () => {
             clearTimeout(timer);
