@@ -1030,7 +1030,8 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
         await hoverTile(page, tile, 400);
         const directMedia = await tile.evaluate((el) => {
           const v = el.querySelector("video");
-          if (v && v.src) return { url: v.src, ext: ".mp4" };
+          const vSrc = v && (v.currentSrc || v.src);
+          if (vSrc) return { url: vSrc, ext: ".mp4" };
           const s = el.querySelector("video source");
           if (s && s.src) return { url: s.src, ext: ".mp4" };
           const img = el.querySelector("img[src]");
@@ -1052,6 +1053,8 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
             }, directMedia.url);
             if (b64 && typeof b64 === "string" && b64.length > 100) {
               const target = `${targetStem}${directMedia.ext}`;
+              const targetDir = target.substring(0, target.lastIndexOf('/'));
+              if (targetDir) mkdirSync(targetDir, { recursive: true });
               writeFileSync(target, Buffer.from(b64, "base64"));
               return [target];
             }
