@@ -35,21 +35,27 @@ function startChild() {
         const msg = JSON.parse(line);
         const reqId = msg.id;
         if (reqId !== undefined) {
-          const matchKey = pendingHttpRequests.has(reqId) ? reqId : 
-                           pendingHttpRequests.has(String(reqId)) ? String(reqId) : 
-                           pendingHttpRequests.has(Number(reqId)) ? Number(reqId) : null;
-          if (matchKey !== null) {
-            const waitingRes = pendingHttpRequests.get(matchKey);
-            pendingHttpRequests.delete(matchKey);
+          const waitingRes = pendingHttpRequests.get(reqId) ?? 
+                             pendingHttpRequests.get(String(reqId)) ?? 
+                             pendingHttpRequests.get(Number(reqId));
+          if (waitingRes) {
+            pendingHttpRequests.delete(reqId);
+            pendingHttpRequests.delete(String(reqId));
+            pendingHttpRequests.delete(Number(reqId));
             if (!waitingRes.writableEnded) {
               log(`[bridge] Responding to waiting HTTP POST (id=${reqId})`);
-              waitingRes.writeHead(200, { 'Content-Type': 'application/json' });
+              waitingRes.writeHead(200, {
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': '*',
+                'Access-Control-Allow-Methods': 'GET, POST, HEAD, OPTIONS',
+                'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-flow-token, Accept',
+              });
               waitingRes.end(line);
             }
           }
         }
       } catch (err) {
-        // ignore JSON parse error for logging
+        log(`[child.stdout.parseError] ${err}`);
       }
 
       // Broadcast to all active SSE subscribers
@@ -133,7 +139,7 @@ const server = createServer((req, res) => {
     const proto = req.headers['x-forwarded-proto'] || 'https';
     res.write(`event: endpoint\ndata: ${proto}://${host}/messages\n\n`);
     clients.add(res);
-    req.on('close', () => {
+    res.on('close', () => {
       log('[bridge] SSE client disconnected');
       clients.delete(res);
     });
@@ -173,11 +179,10 @@ const server = createServer((req, res) => {
       try {
         const json = JSON.parse(trimmed);
         if (json.id !== undefined) {
-          // Register waiting HTTP request
+          log(`[bridge] Queuing HTTP POST waiting for id=${json.id}`);
           pendingHttpRequests.set(json.id, res);
           pendingHttpRequests.set(String(json.id), res);
           
-          // Set a 30s timeout so connection doesn't hang indefinitely
           const timer = setTimeout(() => {
             if (pendingHttpRequests.has(json.id)) {
               pendingHttpRequests.delete(json.id);
@@ -190,7 +195,7 @@ const server = createServer((req, res) => {
             }
           }, 30000);
 
-          req.on('close', () => {
+          res.on('close', () => {
             clearTimeout(timer);
             pendingHttpRequests.delete(json.id);
             pendingHttpRequests.delete(String(json.id));
