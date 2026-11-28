@@ -1,4 +1,19 @@
 import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+
+// rename() fails with EXDEV when source and destination are on different Docker volumes.
+// Fall back to copy+delete so downloads from /config/... can land in /root/flow-mcp-out/...
+function safeMoveSync(src, dest) {
+  try {
+    renameSync(src, dest);
+  } catch (err) {
+    if (err && err.code === "EXDEV") {
+      copyFileSync(src, dest);
+      rmSync(src, { force: true });
+    } else {
+      throw err;
+    }
+  }
+}
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
 import { HOME_DIR, getFlowPage, inEnglish } from "./chrome.js";
