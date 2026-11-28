@@ -19,8 +19,8 @@ function log(msg) {
 try {
   if (existsSync('/config')) {
     log('[config.ls] ' + readdirSync('/config').join(', '));
-    if (existsSync('/config/.config/openbox/autostart')) {
-      log('[config.autostart]\n' + readFileSync('/config/.config/openbox/autostart', 'utf8'));
+    if (existsSync('/config/.config/labwc/autostart')) {
+      log('[config.autostart]\n' + readFileSync('/config/.config/labwc/autostart', 'utf8'));
     }
   }
 } catch (e) {
