@@ -576,12 +576,16 @@ let downloadsReady = false;
 // Playwright keeps a download in a per-connection temp file it can delete from under us; pointing Chrome itself at a
 // directory we own makes the bytes ours the moment they land.
 async function useOwnDownloadDir(page: Page): Promise<void> {
-  // Setting this once per process was not enough: another CDP client attaching resets it browser-wide, and Chrome
-  // quietly goes back to ~/Downloads. Every file we "could not download" tonight was sitting there the whole time,
-  // so this is re-asserted before every single download rather than cached behind a flag.
   mkdirSync(DOWNLOAD_DIR, { recursive: true });
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOAD_DIR, eventsEnabled: true }).catch(() => {});
+  try {
+    const browserCdp = await page.context().browser()?.newBrowserCDPSession().catch(() => null);
+    if (browserCdp) await browserCdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOAD_DIR, eventsEnabled: true }).catch(() => {});
+  } catch (_) {}
+  try {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: DOWNLOAD_DIR }).catch(() => {});
+    await cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOAD_DIR, eventsEnabled: true }).catch(() => {});
+  } catch (_) {}
   downloadsReady = true;
 }
 
@@ -1015,6 +1019,42 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
       const before = downloadsNow();
       // Flow only shows a tile's toolbar for a real pointer move over it - Playwright's hover() does not trigger it.
       // The toolbar's "More options" beats a right-click, which can land on the <video> and raise Chrome's own menu.
+      // Try direct video/media fetch first if original quality
+      if (quality !== "upscaled") {
+        await hoverTile(page, tile, 400);
+        const directMedia = await tile.evaluate((el) => {
+          const v = el.querySelector("video");
+          if (v && v.src) return { url: v.src, ext: ".mp4" };
+          const s = el.querySelector("video source");
+          if (s && s.src) return { url: s.src, ext: ".mp4" };
+          const img = el.querySelector("img[src]");
+          if (img && img.src && !img.src.includes("thumbnail")) return { url: img.src, ext: ".png" };
+          return null;
+        }).catch(() => null);
+
+        if (directMedia && directMedia.url) {
+          try {
+            const b64 = await page.evaluate(async (url) => {
+              const res = await fetch(url);
+              const blob = await res.blob();
+              return new Promise((ok, fail) => {
+                const r = new FileReader();
+                r.onloadend = () => ok(r.result.split(',')[1]);
+                r.onerror = fail;
+                r.readAsDataURL(blob);
+              });
+            }, directMedia.url);
+            if (b64 && typeof b64 === "string" && b64.length > 100) {
+              const target = `${targetStem}${directMedia.ext}`;
+              writeFileSync(target, Buffer.from(b64, "base64"));
+              return [target];
+            }
+          } catch (e) {
+            console.log("Direct media fetch failed:", e);
+          }
+        }
+      }
+
       await hoverTile(page, tile, 250);
       const more = tile.getByRole("button", { name: "More options" });
       // isVisible() answers at once whatever timeout it is given, so wait for the button itself.
