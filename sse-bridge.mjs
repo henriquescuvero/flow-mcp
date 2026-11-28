@@ -26,6 +26,10 @@ function startChild() {
     }
   });
 
+  child.on('error', (err) => {
+    console.error('Child spawn error:', err);
+  });
+
   child.on('exit', (code) => {
     console.log(`flow-mcp child exited with code ${code}, restarting in 2s...`);
     setTimeout(startChild, 2000);
@@ -47,9 +51,9 @@ const server = createServer((req, res) => {
 
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
 
-  if (url.pathname === '/health' || url.pathname === '/api/health') {
+  if (url.pathname === '/health' || url.pathname === '/api/health' || url.pathname === '/') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'ok', name: 'flow-mcp' }));
+    res.end(JSON.stringify({ status: 'ok', name: 'flow-mcp', mode: 'sse' }));
     return;
   }
 
@@ -83,6 +87,17 @@ const server = createServer((req, res) => {
 
   res.writeHead(404, { 'Content-Type': 'text/plain' });
   res.end('Not Found');
+});
+
+server.on('error', (err) => {
+  console.error('HTTP server error:', err);
+  if (err.code === 'EADDRINUSE') {
+    console.log('Port 8000 in use, retrying in 2s...');
+    setTimeout(() => {
+      server.close();
+      server.listen(port, '0.0.0.0');
+    }, 2000);
+  }
 });
 
 server.listen(port, '0.0.0.0', () => {
